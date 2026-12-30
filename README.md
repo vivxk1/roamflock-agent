@@ -1,11 +1,12 @@
-# RoamFlock Trip Agent (M3)
+# RoamFlock Trip Agent (M4)
 
 A small, portfolio-sized agentic AI project built on top of [RoamFlock](https://github.com/vivxk1/roamflock)'s real Supabase RPC surface. It combines a bounded tool-calling loop, SQLite session state, tool-trace logging, prompt-injection defenses, and **approval-gated live writes using only the end user's JWT** — no `service_role` key anywhere.
 
 ## Quick start (offline, no API keys)
 
 ```sh
-python3 -m unittest discover -s tests -v   # 33 deterministic tests
+python3 -m unittest discover -s tests -v   # 37 deterministic tests
+python3 eval_harness.py                    # 10-case eval harness
 python3 cli.py --m2-demo --state /tmp/agent.sqlite3
 python3 cli.py --run "Relaxed trips from Mumbai under ₹6,000 in Jan 2027"
 python3 cli.py --sessions --state /tmp/agent.sqlite3
@@ -54,12 +55,13 @@ If the RPC fails (for example "This trip is full."), the pending action stays un
 - **M1 — Tools and mock mode** (`agent_tools.py`): 7 JSON tool schemas, integer-paise parsing, pre-pagination filtering matching `lib/community.dart`, recorded RPC fixtures, and a proposal gate.
 - **M2 — Loop and state** (`agent_loop.py`): bounded loop (6 rounds), swappable providers, SQLite `sessions`/`tool_trace`/`preferences`, step budget, honest partial answers, and `<tool_output trust="untrusted-data">` wrapping.
 - **M3 — Guarded live writes** (`supabase_client.py` + `executed_actions` / `pending_actions` tables): user-JWT-only RPC allowlist, privileged-key rejection, one-time confirmation tokens, cross-process approval persistence, idempotent replay, and clean auth error handling.
-- **33 deterministic tests** (`tests/test_m1.py`, `test_m2.py`, `test_m3.py`): schemas, filtering, pagination, UTC dates, SQLite persistence, budget, injection resistance, JWT boundary, approval gate, idempotency, and failed-write recovery.
+- **M4 — Evaluation and packaging** (`eval_harness.py`, `evals/cases.json`, [ARCHITECTURE.md](ARCHITECTURE.md)): 10 deterministic cases covering filtering, pagination, honest empty results, clarification, two proposals without writes, full-trip refusal, expired JWT, prompt injection, and saved-budget conflict. Metrics: tool-call precision 1.00, grounded-answer rate 1.00, unapproved writes 0, injection resistance 1.00, average 0.90 steps.
+- **37 deterministic tests** (`tests/test_m1.py` … `test_m4.py`): schemas, filtering, pagination, UTC dates, SQLite persistence, budget, injection resistance, JWT boundary, approval gate, idempotency, failed-write recovery, and the eval harness itself.
 
 ## Security boundary
 
 The agent never holds a `service_role` or secret key — `SupabaseBackend` rejects them at construction. Only the end user's JWT is sent, so RLS decides permissions. Tool output is untrusted data, and writes require explicit human approval with a one-time token.
 
-## Roadmap
+## Docs
 
-See [PLAN.md](PLAN.md) for the full architecture and M4 (10-case eval harness and portfolio packaging).
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the control-flow diagram and trust boundaries, and [PLAN.md](PLAN.md) for the original design.

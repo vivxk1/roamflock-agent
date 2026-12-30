@@ -75,10 +75,10 @@ Run without an LLM call where possible by recording tool traces, so checks are d
 
 ## Milestones
 
-- **M1 — Tools + mock mode:** define JSON schemas, implement read tools against recorded `community_trip_feed` / `community_trip_preview` responses; CLI runner.
-- **M2 — Agent loop + state:** add LLM tool-calling loop, step budget, SQLite session state, and full tool trace logging.
-- **M3 — Guarded writes:** proposal/confirmation flow with one-time tokens and idempotency; wire to real Supabase user JWT.
-- **M4 — Eval + portfolio packaging:** 10-case harness, architecture diagram, short README with demo transcript or screen recording.
+- **M1 — Tools + mock mode (done):** JSON schemas, read tools against recorded `community_trip_feed` / `community_trip_preview`, CLI runner.
+- **M2 — Agent loop + state (done):** swappable LLM/deterministic tool-calling loop, step budget, SQLite session state, full tool trace logging.
+- **M3 — Guarded writes (done):** proposal/confirmation flow with one-time tokens and idempotency, wired to real Supabase user JWT.
+- **M4 — Eval + portfolio packaging (done):** 10-case harness (`eval_harness.py`), Mermaid architecture diagram (`ARCHITECTURE.md`), README with demo commands.
 
 ## Resume bullet to aim for (only after M4 is real)
 
