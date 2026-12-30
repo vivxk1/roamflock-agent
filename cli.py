@@ -1,4 +1,4 @@
-"""CLI runner for the RoamFlock Trip Agent (M1 tools + M2 loop/state)."""
+"""CLI runner for the RoamFlock Trip Agent (M1 tools, M2 loop/state, M3 live writes)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import argparse
 import json
 
 from agent_loop import AgentLoop, SessionStore, make_provider
-from agent_tools import TOOL_SCHEMAS, ToolRouter, goal_to_args
+from agent_tools import TOOL_SCHEMAS, ToolError, ToolRouter, goal_to_args
+from supabase_client import SupabaseBackend
 
 
 def show(entry: dict) -> None:
@@ -25,11 +26,20 @@ def show(entry: dict) -> None:
             )
         print(f"      rpc_calls={result['rpc_calls']} has_more={result['has_more']}")
     elif "proposal" in result and result["proposal"]:
-        print(f"      token={result['proposal']['confirmation_token']} needs_approval=True executed=False")
+        print(
+            f"      token={result['proposal']['confirmation_token']} "
+            f"needs_approval=True executed={result.get('executed', False)}"
+        )
+    elif "execution" in result and result["execution"]:
+        print(f"      execution={json.dumps(result['execution'])}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="RoamFlock agent tools — M1 mock runner")
+    parser = argparse.ArgumentParser(description="RoamFlock Trip Agent — tools, loop, and guarded live writes")
+    parser.add_argument("--live", action="store_true", help="Use live Supabase RPCs with ROAMFLOCK_USER_JWT")
+    parser.add_argument("--auth-check", action="store_true", help="Validate the user JWT against Supabase Auth")
+    parser.add_argument("--approve", metavar="TOKEN", help="Execute one pending proposal after explicit approval (requires --live)")
+    parser.add_argument("--pending", action="store_true", help="List pending approval tokens in the state DB")
     parser.add_argument("--goal", help="Natural-language goal to parse into deterministic tool args")
     parser.add_argument("--tool", help="Call one tool directly")
     parser.add_argument("--args", default="{}", help="JSON arguments for --tool")
@@ -44,9 +54,49 @@ def main() -> None:
     parser.add_argument("--m2-demo", action="store_true", help="Run two goals to show state and trace")
     opts = parser.parse_args()
 
-    store = SessionStore(opts.state) if any(
-        (opts.run, opts.sessions, opts.trace, opts.m2_demo)
-    ) else None
+    needs_store = any(
+        (
+            opts.run,
+            opts.sessions,
+            opts.trace,
+            opts.m2_demo,
+            opts.approve,
+            opts.pending,
+            opts.live,
+        )
+    )
+    store = SessionStore(opts.state) if needs_store else None
+
+    try:
+        backend = SupabaseBackend() if opts.live else None
+    except ToolError as exc:
+        print(f"ERROR: {exc}")
+        return
+
+    if opts.auth_check:
+        if backend is None:
+            print("ERROR: --auth-check requires --live")
+            return
+        try:
+            print("Auth OK:", json.dumps(backend.whoami()))
+        except ToolError as exc:
+            print(f"ERROR: {exc}")
+        return
+
+    if opts.pending:
+        with store.connection() as db:
+            rows = db.execute(
+                "select token, proposal, created_at from pending_actions order by created_at desc"
+            ).fetchall()
+        if not rows:
+            print("No pending approvals.")
+        for row in rows:
+            proposal = json.loads(row["proposal"])
+            print(
+                f"{row['token']}  {proposal['action']}  "
+                f"{proposal['trip_name']}  {row['created_at']}"
+            )
+        return
 
     if opts.sessions:
         for row in store.list_sessions():
@@ -63,7 +113,8 @@ def main() -> None:
 
     if opts.run or opts.m2_demo:
         provider = make_provider(force_llm=opts.llm)
-        loop = AgentLoop(store, provider=provider)
+        router = ToolRouter(backend, approval_store=store)
+        loop = AgentLoop(store, router=router, provider=provider)
         goals = (
             [opts.run]
             if opts.run
@@ -72,7 +123,8 @@ def main() -> None:
                 "Find trips with places left and join Kochi Backwaters",
             ]
         )
-        print(f"=== RoamFlock Trip Agent M2 — provider: {provider.name} ===")
+        mode = "LIVE Supabase (user JWT)" if backend else "M1 recorded fixtures"
+        print(f"=== RoamFlock Trip Agent — provider: {provider.name} | backend: {mode} ===")
         for idx, goal in enumerate(goals, start=1):
             session_id = opts.session if len(goals) == 1 and opts.session else None
             result = loop.run(goal, session_id=session_id)
@@ -90,7 +142,15 @@ def main() -> None:
         print(json.dumps(TOOL_SCHEMAS, indent=2))
         return
 
-    router = ToolRouter()
+    if opts.approve:
+        if backend is None:
+            print("ERROR: --approve requires --live; a live write backend is mandatory")
+            return
+        router = ToolRouter(backend, approval_store=store)
+        show(router.call("execute_pending_action", {"confirmation_token": opts.approve, "approved": True}))
+        return
+
+    router = ToolRouter(backend, approval_store=store)
     if opts.goal:
         args = goal_to_args(opts.goal)
         print(f"Parsed constraints: {json.dumps(args)}")

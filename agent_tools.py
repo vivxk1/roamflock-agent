@@ -208,8 +208,11 @@ def validate_args(tool: str, args: dict[str, Any]) -> None:
 class RecordedSupabase:
     """Replays recorded community_trip_feed / community_trip_preview responses."""
 
+    supports_writes = False
+
     def __init__(self, fixtures: Path = FIXTURES) -> None:
         self.data = json.loads(fixtures.read_text())
+        self.page_size = int(self.data["page_size"])
         self.calls: list[dict[str, Any]] = []
 
     def rpc(self, name: str, params: dict[str, Any] | None = None) -> Any:
@@ -234,8 +237,9 @@ class RecordedSupabase:
 class ToolRouter:
     """Validates, dispatches and traces tool calls; owns the pending proposal gate."""
 
-    def __init__(self, backend: RecordedSupabase | None = None) -> None:
+    def __init__(self, backend: RecordedSupabase | None = None, approval_store: Any = None) -> None:
         self.backend = backend or RecordedSupabase()
+        self.approval_store = approval_store
         self.trace: list[dict[str, Any]] = []
         self.pending: dict[str, dict[str, Any]] = {}
 
@@ -259,9 +263,16 @@ class ToolRouter:
         self.trace.append(entry)
         return entry
 
+    def _save_proposal(self, proposal: dict[str, Any]) -> None:
+        token = proposal["confirmation_token"]
+        self.pending[token] = proposal
+        if self.approval_store is not None:
+            self.approval_store.save_pending(token, proposal)
+
     def _tool_search_trips(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
         constraints = {k: v for k, v in args.items() if k != "limit"}
         limit = int(args.get("limit", PAGE_SIZE))
+        page_size = getattr(self.backend, "page_size", PAGE_SIZE)
         matches: list[dict[str, Any]] = []
         offset = 0
         calls = 0
@@ -271,14 +282,14 @@ class ToolRouter:
                 {"p_joined": False, "p_search": constraints.get("search", ""), "p_offset": offset},
             )
             calls += 1
-            for trip in rows[: self.backend.data["page_size"]]:
+            for trip in (rows or [])[:page_size]:
                 if trip_matches(trip, constraints):
                     matches.append(trip)
                     if len(matches) >= limit + 1:
                         break
-            if len(matches) >= limit + 1 or len(rows) <= self.backend.data["page_size"]:
+            if len(matches) >= limit + 1 or len(rows or []) <= page_size:
                 break
-            offset += self.backend.data["page_size"]
+            offset += page_size
         has_more = len(matches) > limit
         page = matches[:limit]
         result = {
@@ -338,7 +349,7 @@ class ToolRouter:
             "needs_approval": True,
             "executed": False,
         }
-        self.pending[token] = proposal
+        self._save_proposal(proposal)
         return {"proposal": proposal, "executed": False}, (
             f"Proposal ready: join {availability['name']}. Awaiting explicit approval (no write performed)."
         )
@@ -357,7 +368,7 @@ class ToolRouter:
             "needs_approval": True,
             "executed": False,
         }
-        self.pending[token] = proposal
+        self._save_proposal(proposal)
         return {"proposal": proposal, "executed": False}, (
             f"Proposal ready: commit to {preview['name']}. Awaiting explicit approval (no write performed)."
         )
@@ -366,10 +377,62 @@ class ToolRouter:
         token = args["confirmation_token"]
         if not args.get("approved"):
             raise ToolError("Explicit approval is required before executing a pending action")
+        store = self.approval_store
+        if store is not None:
+            previous = store.get_execution(token)
+            if previous is not None:
+                return {
+                    "proposal": previous.get("proposal") or {},
+                    "approved": True,
+                    "executed": bool(previous.get("executed")),
+                    "mode": previous.get("mode"),
+                    "idempotent_replay": True,
+                    "execution": previous.get("execution"),
+                }, "Already executed with this confirmation token; no duplicate write."
+
         proposal = self.pending.get(token)
+        if proposal is None and store is not None:
+            proposal = store.get_pending(token)
         if proposal is None:
             raise ToolError("Unknown or already-used confirmation token")
-        # M1 is mock mode: even an approved, valid token never performs a write.
+
+        if getattr(self.backend, "supports_writes", False):
+            execution = self.backend.execute_proposal(proposal["action"], proposal["trip_id"])
+            record = {
+                "confirmation_token": token,
+                "proposal": proposal,
+                "approved": True,
+                "executed": True,
+                "mode": "live",
+                "execution": execution,
+                "executed_at": datetime.now(timezone.utc).isoformat(),
+            }
+            if store is not None:
+                store.record_execution(token, record)
+                store.consume_pending(token)
+            self.pending.pop(token, None)
+            return {
+                "proposal": proposal,
+                "approved": True,
+                "executed": True,
+                "mode": "live",
+                "idempotency_key": token,
+                "execution": execution,
+            }, f"Approved and executed {proposal['action']} for {proposal['trip_name']} under the user's JWT."
+
+        record = {
+            "confirmation_token": token,
+            "proposal": proposal,
+            "approved": True,
+            "executed": False,
+            "mode": "mock",
+            "execution": None,
+            "executed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self.pending.pop(token, None)
+        if store is not None:
+            store.record_execution(token, record)
+            store.consume_pending(token)
         return {
             "proposal": proposal,
             "approved": True,
